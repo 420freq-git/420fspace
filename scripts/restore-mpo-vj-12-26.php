@@ -44,7 +44,13 @@ $stop = function (string $msg) { echo "\nBATAL: {$msg}\nTidak ada data yang diub
 
 $brand = Brand::where('nama', 'VOOJAH')->first();
 if (! $brand) { $stop('brand VOOJAH tidak ditemukan.'); return; }
-if (Batch::where('nomor_batch', $NOMOR)->exists()) { $stop("batch {$NOMOR} sudah ada."); return; }
+// Bila Master PO-nya masih ada (yang terhapus hanya PO-nya), PO diisi ke batch itu — batch tak diubah.
+$batchAda = Batch::where('nomor_batch', $NOMOR)->first();
+if ($batchAda) {
+    if ($batchAda->brand_id !== $brand->id) { $stop("batch {$NOMOR} bukan milik VOOJAH."); return; }
+    if ($batchAda->purchaseOrders()->exists()) { $stop("batch {$NOMOR} sudah berisi ".$batchAda->purchaseOrders()->count().' PO.'); return; }
+    echo "Batch {$NOMOR} masih ada (id {$batchAda->id}, status {$batchAda->status->value}, {$batchAda->type_payment->value}) tapi kosong → PO diisi ke batch ini.\n";
+}
 
 $nomorPo = array_map(fn ($d) => 'PO.VJ.12.26.'.$d[0], $daftar);
 if ($ada = PurchaseOrder::whereIn('nomor_po', $nomorPo)->pluck('nomor_po')->all()) { $stop('PO sudah ada: '.implode(', ', $ada)); return; }
@@ -56,6 +62,7 @@ foreach ($daftar as [$no, $sku]) {
     $produk[$sku] = $p;
 }
 
+if (! $batchAda) {
 $yatim = Invoice::where('brand_id', $brand->id)->where('jenis', 'cash')->whereNull('batch_id')->get();
 if ($yatim->isNotEmpty()) {
     $stop('ada invoice cash VOOJAH tanpa batch ('.$yatim->pluck('nomor')->implode(', ').') — batch dulu sudah disetujui. Kirim output ini ke Claude.');
@@ -80,8 +87,12 @@ if ($statusLama && $statusLama !== $status->value) {
     return;
 }
 
-DB::transaction(function () use ($brand, $NOMOR, $QTY, $umum, $daftar, $produk, $pembuat, $olehAdmin, $status, $dibuat) {
-    $batch = Batch::create([
+}
+
+$pembuat ??= null; $olehAdmin ??= false; $status ??= BatchStatus::Menunggu; $dibuat ??= null;
+
+DB::transaction(function () use ($brand, $NOMOR, $QTY, $umum, $daftar, $produk, $batchAda, $pembuat, $olehAdmin, $status, $dibuat) {
+    $batch = $batchAda ?? Batch::create([
         'brand_id' => $brand->id,
         'nomor_batch' => $NOMOR,
         'tanggal_order' => '2026-12-17',
@@ -112,5 +123,5 @@ DB::transaction(function () use ($brand, $NOMOR, $QTY, $umum, $daftar, $produk, 
         echo "  + {$po->nomor_po}  {$p->nama_artikel}  ({$jenis})  ".array_sum($QTY)." pcs\n";
     }
 
-    echo "\nSELESAI: {$NOMOR} dibuat ulang (id {$batch->id}, status {$status->value}, ".count($daftar).' PO, '.count($daftar) * array_sum($QTY)." pcs).\n";
+    echo "\nSELESAI: {$NOMOR} ".($batchAda ? 'diisi ulang' : 'dibuat ulang')." (id {$batch->id}, status {$batch->status->value}, ".count($daftar).' PO, '.count($daftar) * array_sum($QTY)." pcs).\n";
 });
